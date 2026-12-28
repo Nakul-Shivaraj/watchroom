@@ -1,6 +1,6 @@
 // Can this user upload this file? Pure rules here (easy to test);
 // the database lookup is in getUsage().
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { MAX_DURATION_SEC, MAX_UPLOAD_BYTES } from "./limits.ts";
 
 export type Usage = { usedBytes: number; uploadsToday: number };
@@ -29,10 +29,11 @@ export function checkUpload(
   return { ok: true };
 }
 
-// Space counts every video the user has (originals of failed uploads still take space)
-export async function getUsage(db: Pool, userId: string): Promise<Usage> {
+// Space counts every video that still has files in R2. Rejected uploads (files already
+// deleted) don't take space, but they still count toward today's uploads.
+export async function getUsage(db: Pool | PoolClient, userId: string): Promise<Usage> {
   const { rows } = await db.query(
-    `SELECT COALESCE(SUM(size_bytes), 0)::bigint AS used,
+    `SELECT COALESCE(SUM(size_bytes) FILTER (WHERE status <> 'failed' OR source_key IS NOT NULL), 0)::bigint AS used,
             COUNT(*) FILTER (WHERE created_at > now() - interval '24 hours')::int AS today
      FROM videos WHERE owner_id = $1`,
     [userId]

@@ -61,3 +61,15 @@ h2 { font-size: 1.15rem; margin: 2.5rem 0 0.75rem; }
 .meter-track { height: 8px; background: var(--seat); border-radius: 4px; overflow: hidden; margin: 0.4rem 0; }
 .meter-fill { height: 100%; background: var(--bulb); }
 .empty { border: 1px dashed var(--aisle); border-radius: 8px; padding: 2rem; color: var(--dim); }
+
+.form .check { display: flex; align-items: flex-start; gap: 0.5rem; }
+.form .check input { margin-top: 0.3rem; }
+.video-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }
+.video-list li {
+  display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  padding: 0.75rem 1rem; background: var(--seat); border-radius: 6px;
+}
+.status { color: var(--dim); font-size: 0.9rem; }
+.status-ready { color: var(--bulb); }
+.status-failed { color: var(--alarm); }
+.actions { display: flex; gap: 1rem; align-items: center; margin-top: 1.5rem; }

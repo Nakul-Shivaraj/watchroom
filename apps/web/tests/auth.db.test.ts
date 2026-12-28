@@ -69,6 +69,15 @@ describe.skipIf(!url)("logins, sessions and usage (database)", () => {
     expect(await getUsage(db, userId)).toEqual({ usedBytes: 500, uploadsToday: 1 });
   });
 
+  it("a rejected upload (files deleted) frees its space but still counts as today's upload", async () => {
+    await db.query(
+      `INSERT INTO videos (id, owner_id, title, license_note, size_bytes, status, source_key)
+       VALUES ($1, $2, 'rejected', 'mine', 400, 'failed', NULL)`,
+      [`t-${randomUUID()}`, userId]
+    );
+    expect(await getUsage(db, userId)).toEqual({ usedBytes: 500, uploadsToday: 2 });
+  });
+
   it("the database itself refuses files over 200 MB", async () => {
     await expect(
       db.query(
