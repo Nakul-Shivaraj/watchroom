@@ -45,14 +45,64 @@ export class Clock {
   }
   offset() { return this.ready ? sampleOffset(this.best()) : 0; }
   rtt() { return this.ready ? sampleRtt(this.best()) : NaN; }
+  // How wrong the offset could be: at most half the round trip of the ping we trust
+  uncertaintyMs() { return this.ready ? this.rtt() / 2 : NaN; }
   serverNow() { return this.now() + this.offset(); }
 }
 
-// If we're further than this from where we should be, jump there.
-// (Step 3 adds gentle speed changes for small drift.)
+// ---- Step 2 method ("seek"): jump when more than 0.75 s off, otherwise do nothing ----
 export const SEEK_THRESHOLD_SEC = 0.75;
 
 export function correctionFor(localSec: number, expectedSec: number, threshold = SEEK_THRESHOLD_SEC)
   : { seekTo: number } | null {
   return Math.abs(localSec - expectedSec) > threshold ? { seekTo: expectedSec } : null;
 }
+
+// ---- Step 3 method ("rate"): nudge the speed for small drift, jump for big drift ----
+//
+//   |drift| under 40 ms ........ leave it alone (normal 1x speed)
+//   40 ms to 1 s ............... play up to 10% faster or slower until within 15 ms
+//   over 1 s ................... jump to where we should be (after buffering, a late tab, etc.)
+//
+// "drift" = our position minus the expected position (positive = we're ahead).
+export const SYNC = {
+  deadZoneSec: 0.04,   // start correcting above this
+  settleSec: 0.015,    // stop correcting once this close (a gap between the two avoids flip-flopping)
+  hardSeekSec: 1.0,    // further off than this: jump
+  maxRateChange: 0.1,  // never faster than 1.1x or slower than 0.9x
+  gain: 0.5,           // speed change per second of drift (0.2 s behind -> 1.1x... capped)
+};
+
+export type SyncMode = "rate" | "seek";
+export type Correction = { rate: number; seekTo?: number; correcting: boolean };
+
+export function rateCorrection(driftSec: number, expectedSec: number, wasCorrecting: boolean, cfg = SYNC): Correction {
+  const off = Math.abs(driftSec);
+  if (off > cfg.hardSeekSec) return { rate: 1, seekTo: expectedSec, correcting: false };
+  const correcting = wasCorrecting ? off > cfg.settleSec : off > cfg.deadZoneSec;
+  if (!correcting) return { rate: 1, correcting: false };
+  const change = Math.min(cfg.maxRateChange, Math.max(-cfg.maxRateChange, -driftSec * cfg.gain));
+  return { rate: 1 + change, correcting: true };
+}
+
+// ---- measuring ----
+
+export function percentile(values: number[], p: number): number {
+  if (values.length === 0) return NaN;
+  const sorted = [...values].sort((a, b) => a - b);
+  const i = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[i];
+}
+
+// What one viewer sends to the app every 30 seconds
+export type SyncReport = {
+  mode: SyncMode;
+  errorsMs: number[];   // |our position - expected| while playing, every 250 ms
+  steady: boolean[];    // false for samples within 2 s of a play/pause/seek or our own jump
+  seeks: number;        // times we jumped to catch up
+  rateFixes: number;    // times we started a speed correction
+  stalls: number;       // times the video stopped to buffer
+  stallMs: number;      // total time spent buffering
+  rttMs: number;        // best ping round trip
+  uncertaintyMs: number; // how wrong our clock offset could be (rtt / 2)
+};

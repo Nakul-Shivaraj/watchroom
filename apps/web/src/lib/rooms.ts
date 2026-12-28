@@ -1,7 +1,7 @@
 // Rooms: created by logged-in users, joined by anyone with the link.
 // To join, the browser gets a short-lived signed pass from us and shows it to the
 // Go room server, which checks the signature with the same secret (ROOM_TOKEN_SECRET).
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Pool } from "pg";
 import type { User } from "./auth.ts";
 
@@ -75,3 +75,20 @@ export function roomServerUrls() {
   const base = (process.env.ROOM_SERVER_URL || "http://localhost:8080").replace(/\/$/, "");
   return { wsUrl: base.replace(/^http/, "ws") + "/ws", healthUrl: base + "/health" };
 }
+
+// Check a pass we signed (used when a viewer sends sync measurements)
+export function verifyRoomToken(token: string, key = secret()): RoomClaims | null {
+  const [payload, sig] = token.split(".");
+  if (!payload || !sig) return null;
+  const expected = createHmac("sha256", key).update(payload).digest("base64url");
+  const a = Buffer.from(sig), b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  try {
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString()) as RoomClaims;
+    return claims.exp * 1000 > Date.now() ? claims : null;
+  } catch {
+    return null;
+  }
+}
+
+export const hashViewer = (uid: string) => createHash("sha256").update(uid).digest("base64url").slice(0, 16);

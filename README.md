@@ -93,6 +93,51 @@ can join with a nickname (no account needed). Rooms hold 2 to 5 people.
 - **Free hosting sleeps:** the room page first calls `/health` and shows a "waking up"
   message while the server starts.
 
+### Staying in sync (Step 3)
+
+Each viewer works out where the video *should* be right now from the room's state, and
+corrects toward it every 250 ms.
+
+**Clock offset:** every 3 seconds the browser pings the room server, NTP-style (our send
+time, server receive time, server reply time, our receive time). Of the last 10 pings, it
+trusts the one with the shortest round trip; the offset can then be wrong by at most half
+that round trip, which is shown as "clock accuracy" in the room's sync stats.
+
+**Drift correction** (drift = our position minus the expected position):
+
+| Drift | What happens |
+| --- | --- |
+| under 40 ms | nothing (normal speed) |
+| 40 ms to 1 s | play up to 10% faster or slower (0.5x the drift per second), until within 15 ms |
+| over 1 s | jump to the expected position |
+
+Pitch is preserved by the browser, so a 5% speed change is hard to notice. The gap between
+"start at 40 ms" and "stop at 15 ms" stops the speed from flip-flopping at the edge.
+
+**Buffering policy:** keep playing. If one viewer buffers, nobody else waits; when that
+viewer's video moves again, it's more than 1 s behind and jumps back into place.
+
+**Measuring:** every 250 ms while the room is playing, each viewer records
+\|its position - the expected position\| and sends the samples every 30 seconds
+(`sync_reports` table). `npm run metrics:sync` prints p50/p95 per method.
+
+Being honest about what this number means:
+- It's each viewer's error against *its own estimate* of the server clock. The true
+  error can be larger by up to the clock uncertainty, which is reported alongside.
+- Samples while a video is stalled (buffering) aren't counted as sync error; stalls are
+  counted separately (how many, and total seconds).
+- "Steady" excludes the 2 s after any play, pause, seek or catch-up jump, while the
+  video settles. Both numbers are reported.
+- Two windows on one computer share a clock, so their clock uncertainty is unusually
+  low. Testing across two devices is the more realistic number.
+- Not frame-accurate, and not claimed to be. The target is p95 under 100 ms.
+
+**Before/after:** add `?sync=seek` to a room link to use the Step 2 method (jump when more
+than 0.75 s off, otherwise do nothing). In a 180 s simulation (`tests/sync-controller.test.ts`)
+with a device clock 0.3% fast and up to 15 ms clock error, the old method reached
+p50 284 ms / p95 514 ms and the new one p50 22 ms / p95 40 ms. These are **simulated**;
+real numbers from browsers come from `npm run metrics:sync`.
+
 ### Why there's no Redis (yet)
 
 With **one** room server, every person in a room is connected to the same process, so a
@@ -129,4 +174,6 @@ npm run typecheck
 - Step 1 (foundation): done. Browser tests (Playwright) are scheduled for Step 5.
 - Step 2 (rooms): done. Go room server, synced play/pause/seek, late join, reconnect,
   host handover.
-- Next, Step 3: sync quality (clock offset, drift correction, sync error p50/p95).
+- Step 3 (sync quality): done. Clock offset, speed-nudging drift correction, buffering
+  policy, sync error measurement. Real-browser numbers: run `npm run metrics:sync`.
+- Next, Step 4: voice and reactions over WebRTC.

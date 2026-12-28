@@ -1,7 +1,9 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RoomConnection, type ConnStatus, type Member, type RoomInfo } from "@/lib/room-connection.ts";
-import { correctionFor, expectedPosition, type PlayState } from "@/lib/room-sync.ts";
+import {
+  correctionFor, expectedPosition, percentile, rateCorrection, type PlayState, type SyncMode, type SyncReport,
+} from "@/lib/room-sync.ts";
 import { formatDuration } from "@/lib/format.ts";
 import RoomPlayer from "./RoomPlayer.tsx";
 
@@ -27,6 +29,8 @@ function guestId(): string {
   }
 }
 
+const fmtMs = (v: number) => (Number.isFinite(v) ? `${Math.round(v)} ms` : "n/a");
+
 export default function RoomClient(props: Props) {
   const [name, setName] = useState<string | null>(props.loggedInName);
   const [status, setStatus] = useState<ConnStatus>("connecting");
@@ -34,33 +38,88 @@ export default function RoomClient(props: Props) {
   const [me, setMe] = useState<Member | null>(null);
   const [info, setInfo] = useState<RoomInfo>({ hostUid: "", controlMode: "host", members: [] });
   const [roomPlaying, setRoomPlaying] = useState(false);
-  const [needsTap, setNeedsTap] = useState(false);
+  const [needsTap, setNeedsTapState] = useState(false);
+  const waitingForTap = useRef(false); // the browser blocked autoplay: wait for a click instead of retrying
+  const setNeedsTap = useCallback((v: boolean) => { waitingForTap.current = v; setNeedsTapState(v); }, []);
   const [notice, setNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const [showStats, setShowStats] = useState(false);
+  const [live, setLive] = useState({ driftMs: 0, rate: 1, rttMs: NaN, uncertaintyMs: NaN, p50: NaN, p95: NaN });
+
+  // Which correction method runs. Add ?sync=seek to the room link to use the old Step 2 method,
+  // so the two can be compared with real numbers.
+  const mode = useRef<SyncMode>("rate");
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("sync") === "seek") mode.current = "seek";
+  }, []);
+
+  // Measurements since the last report, plus this session's totals for the stats panel
+  const m = useRef({
+    errors: [] as number[], steady: [] as boolean[], seeks: 0, rateFixes: 0, stalls: 0, stallMs: 0,
+    stallStart: 0, settleUntil: 0, correcting: false, session: [] as number[],
+  });
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const conn = useRef<RoomConnection | null>(null);
   const state = useRef<PlayState | null>(null);       // what we're following (may be our own optimistic guess)
   const confirmed = useRef<PlayState | null>(null);   // the last state the server actually sent
 
-  // Bring the video in line with the room: right position, playing or paused
-  const apply = useCallback(() => {
-    const v = videoRef.current, st = state.current, c = conn.current;
+  // Bring the video in line with the room. Runs every 250 ms and whenever the room changes.
+  // `sample` is true on the timer ticks, which is when we also record how far off we are.
+  const apply = useCallback((sample = false) => {
+    const v = videoRef.current, st = state.current, c = conn.current, mm = m.current;
     if (!v || !st || !c?.clock.ready || v.readyState < 1) return;
     const duration = Number.isFinite(v.duration) ? v.duration : Infinity;
     const expected = expectedPosition(st, c.clock.serverNow(), duration);
-    const fix = correctionFor(v.currentTime, expected);
-    if (fix) v.currentTime = fix.seekTo;
-    const atEnd = expected >= duration - 0.1;
-    if (st.playing && v.paused && !atEnd) {
-      v.play().catch((err) => { if (err.name === "NotAllowedError") setNeedsTap(true); });
-    } else if ((!st.playing || atEnd) && !v.paused) {
-      v.pause();
+    const drift = v.currentTime - expected; // positive = we're ahead
+    const now = performance.now();
+
+    // Paused (or the video is over): stop, and sit on the right frame
+    if (!st.playing || expected >= duration - 0.1) {
+      if (v.playbackRate !== 1) v.playbackRate = 1;
+      mm.correcting = false;
+      if (!v.paused) v.pause();
+      if (Math.abs(drift) > 0.1) v.currentTime = expected;
+      return;
     }
-  }, []);
+
+    // Should be playing but isn't yet: jump to the right spot and start
+    if (v.paused) {
+      if (waitingForTap.current) return;
+      if (Math.abs(drift) > 0.1) v.currentTime = expected;
+      mm.settleUntil = now + 2000;
+      v.play().catch((err) => { if (err.name === "NotAllowedError") setNeedsTap(true); });
+      return;
+    }
+
+    // Buffering or mid-jump: nothing to correct until the video moves again.
+    // (Our policy: everyone else keeps playing; we catch up afterwards.)
+    if (v.seeking || v.readyState < 3) return;
+
+    if (mode.current === "seek") {
+      const fix = correctionFor(v.currentTime, expected);
+      if (fix) { v.currentTime = fix.seekTo; mm.seeks++; mm.settleUntil = now + 2000; }
+    } else {
+      const fix = rateCorrection(drift, expected, mm.correcting);
+      if (fix.correcting && !mm.correcting) mm.rateFixes++;
+      mm.correcting = fix.correcting;
+      if (Math.abs(v.playbackRate - fix.rate) > 0.001) v.playbackRate = fix.rate;
+      if (fix.seekTo !== undefined) { v.currentTime = fix.seekTo; mm.seeks++; mm.settleUntil = now + 2000; }
+    }
+
+    if (sample) {
+      const errMs = Math.round(Math.abs(drift) * 1000);
+      mm.errors.push(errMs);
+      mm.steady.push(now > mm.settleUntil);
+      mm.session.push(errMs);
+      if (mm.session.length > 4800) mm.session.shift(); // keep the last 20 minutes
+    }
+  }, [setNeedsTap]);
 
   const follow = useCallback((s: PlayState) => {
     state.current = s;
+    m.current.settleUntil = performance.now() + 2000; // the room just changed: give it 2 s to settle
     setRoomPlaying(s.playing);
     apply();
   }, [apply]);
@@ -93,16 +152,70 @@ export default function RoomClient(props: Props) {
     });
     conn.current = c;
     c.start();
-    const timer = setInterval(apply, 1000); // keep checking we haven't drifted
-    return () => { clearInterval(timer); c.stop(); conn.current = null; };
+    const timer = setInterval(() => apply(true), 250); // keep checking we haven't drifted
+
+    // Every 30 s (and when leaving the page), send what we measured to the web app
+    const report = (leaving = false) => {
+      const mm = m.current, token = c.token();
+      if (!token || mm.errors.length === 0) return;
+      const body: SyncReport = {
+        mode: mode.current, errorsMs: mm.errors.splice(0), steady: mm.steady.splice(0),
+        seeks: mm.seeks, rateFixes: mm.rateFixes, stalls: mm.stalls, stallMs: Math.round(mm.stallMs),
+        rttMs: Number.isFinite(c.clock.rtt()) ? c.clock.rtt() : 0,
+        uncertaintyMs: Number.isFinite(c.clock.uncertaintyMs()) ? c.clock.uncertaintyMs() : 0,
+      };
+      mm.seeks = mm.rateFixes = mm.stalls = mm.stallMs = 0;
+      void fetch(`/api/rooms/${props.roomId}/sync-report`, {
+        method: "POST", keepalive: leaving,
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      }).catch(() => {});
+    };
+    const reportTimer = setInterval(() => report(), 30_000);
+    const onHide = () => report(true);
+    window.addEventListener("pagehide", onHide);
+
+    // Live numbers for the stats panel, twice a second
+    const liveTimer = setInterval(() => {
+      const v = videoRef.current, st = state.current;
+      if (!v || !st || !c.clock.ready) return;
+      const exp = expectedPosition(st, c.clock.serverNow(), Number.isFinite(v.duration) ? v.duration : Infinity);
+      const sess = m.current.session;
+      setLive({
+        driftMs: Math.round((v.currentTime - exp) * 1000), rate: v.playbackRate,
+        rttMs: c.clock.rtt(), uncertaintyMs: c.clock.uncertaintyMs(),
+        p50: percentile(sess, 50), p95: percentile(sess, 95),
+      });
+    }, 500);
+
+    return () => {
+      report(true);
+      clearInterval(timer); clearInterval(reportTimer); clearInterval(liveTimer);
+      window.removeEventListener("pagehide", onHide);
+      c.stop(); conn.current = null;
+    };
   }, [name, props.roomId, apply, follow]);
 
-  // Re-apply once the video knows its length (late joiners jump to the right spot)
+  // Re-apply once the video knows its length (late joiners jump to the right spot),
+  // and count buffering stalls while the room is playing
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
-    v.addEventListener("loadedmetadata", apply);
-    return () => v.removeEventListener("loadedmetadata", apply);
+    const onMeta = () => apply();
+    const onWaiting = () => {
+      if (state.current?.playing && !m.current.stallStart) { m.current.stalls++; m.current.stallStart = performance.now(); }
+    };
+    const onPlaying = () => {
+      if (m.current.stallStart) { m.current.stallMs += performance.now() - m.current.stallStart; m.current.stallStart = 0; }
+    };
+    v.addEventListener("loadedmetadata", onMeta);
+    v.addEventListener("waiting", onWaiting);
+    v.addEventListener("playing", onPlaying);
+    return () => {
+      v.removeEventListener("loadedmetadata", onMeta);
+      v.removeEventListener("waiting", onWaiting);
+      v.removeEventListener("playing", onPlaying);
+    };
   }, [apply]);
 
   const isHost = !!me && me.uid === info.hostUid;
@@ -208,6 +321,19 @@ export default function RoomClient(props: Props) {
         )}
         {!canControl && <p className="note">The host controls playback.</p>}
         <button type="button" className="button" onClick={copyInvite}>{copied ? "Link copied" : "Copy invite link"}</button>
+        <button type="button" className="link-button" onClick={() => setShowStats(!showStats)}>
+          {showStats ? "Hide sync stats" : "Show sync stats"}
+        </button>
+        {showStats && (
+          <dl className="stats">
+            <dt>Off by</dt><dd>{live.driftMs} ms{live.driftMs > 0 ? " (ahead)" : live.driftMs < 0 ? " (behind)" : ""}</dd>
+            <dt>Speed</dt><dd>{live.rate.toFixed(3)}x</dd>
+            <dt>This session</dt><dd>p50 {fmtMs(live.p50)}, p95 {fmtMs(live.p95)}</dd>
+            <dt>Ping</dt><dd>{fmtMs(live.rttMs)} round trip</dd>
+            <dt>Clock accuracy</dt><dd>within {fmtMs(live.uncertaintyMs)}</dd>
+            <dt>Method</dt><dd>{mode.current === "rate" ? "speed nudging" : "jump only"}</dd>
+          </dl>
+        )}
         <p className="note">Up to 5 people. Anyone with the link can join.</p>
       </aside>
     </div>

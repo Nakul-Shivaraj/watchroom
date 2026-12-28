@@ -41,6 +41,9 @@ export class RoomConnection {
     this.ws?.close(1000);
   }
 
+  // The current pass (used to sign sync reports to the web app)
+  token(): string | null { return this.pass?.token ?? null; }
+
   send(msg: Record<string, unknown>) {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
   }

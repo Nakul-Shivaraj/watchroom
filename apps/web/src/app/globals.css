@@ -123,3 +123,6 @@ main.watch { width: min(100% - 2rem, 70rem); }
 .people li { display: flex; justify-content: space-between; gap: 0.5rem; }
 .badge { color: var(--bulb); font-size: 0.85rem; }
 .room-side .check { display: flex; gap: 0.5rem; align-items: flex-start; font-size: 0.95rem; }
+.stats { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.75rem; margin: 0; font-size: 0.9rem; }
+.stats dt { color: var(--dim); }
+.stats dd { margin: 0; font-variant-numeric: tabular-nums; }
