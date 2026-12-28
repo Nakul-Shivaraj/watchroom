@@ -47,6 +47,76 @@ npm run db:seed                 # creates the demo logins
 npm run dev                     # http://localhost:4000 (PulseQueue uses 3000)
 ```
 
+## Demo videos
+
+Seeded demo videos are listed on the home page for everyone and survive the daily
+reset. Only use open-license films. A good first one is the Sintel trailer
+(52 s, 1080p, Blender Foundation, CC BY 3.0):
+
+```bash
+curl -L -o sintel-trailer.mp4 https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4
+npm run seed:video -- "sintel-trailer.mp4" "Sintel (trailer)" "Blender Foundation, durian.blender.org, CC BY 3.0"
+```
+
+PulseQueue must be running (it does the transcoding).
+
+## Watching, deleting, daily reset
+
+- `/v/<id>` plays a video with hls.js (Safari plays HLS natively). Quality is automatic,
+  with a manual picker.
+- Videos are unlisted: anyone with the link can watch, and the page tells search engines
+  not to list it. Only seeded demo videos are listed publicly.
+- Only the uploader (or an admin) can delete. Delete removes the database rows and every
+  R2 file for the video (not while it's still transcoding).
+- Daily reset: Vercel Cron calls `/api/cron/reset` once a day (see `vercel.json`), with
+  `CRON_SECRET` as a bearer token. It deletes demo users' uploads from the database and R2,
+  keeps seeded videos, and sweeps any R2 files that no video owns.
+  Run it by hand with `npm run demo:reset`.
+
+## Watch parties (rooms)
+
+Anyone logged in can start a watch party from a video page. Anyone with the room link
+can join with a nickname (no account needed). Rooms hold 2 to 5 people.
+
+- **Room server** (`room-server/`, Go + WebSockets) is the source of truth for each room:
+  which video, playing or paused, the position, and the server time when that was set.
+  Live state is kept in memory; the web app's database only records which rooms exist.
+- **Joining:** the web app signs a 12-hour pass (HMAC-SHA256 with `ROOM_TOKEN_SECRET`,
+  shared with the room server). The room server checks the signature, so it never needs
+  the database. Guests are identified by a random id kept in their browser; others only
+  see a one-way scrambled version of it.
+- **Control:** the host controls play, pause and seek by default, and can let everyone
+  control or hand host to someone else. The room's creator gets host back when they rejoin.
+- **Late join and reconnect:** a joiner gets the current state and works out where the
+  video should be now. A dropped connection reconnects automatically and keeps its spot
+  (and host) for 10 seconds; after that, host goes to whoever joined first.
+- **Free hosting sleeps:** the room page first calls `/health` and shows a "waking up"
+  message while the server starts.
+
+### Why there's no Redis (yet)
+
+With **one** room server, every person in a room is connected to the same process, so a
+message from one person can be sent straight to the others from memory. Redis would add a
+service to run (and pay for) with nothing to do.
+
+**Scale-out path:** with several room servers behind a load balancer, two people in the
+same room could land on different servers. Then each server would publish room events to
+a Redis channel per room (`room:<id>`) and subscribe to the rooms its own users are in, so
+every server can deliver every event. Room state would move to Redis too (or each room
+would be pinned to one server by hashing the room id). It was cut because one free
+instance doesn't need it, and the project brief caps rooms at 5 people.
+
+### Run the room server locally
+
+Install Go (`winget install GoLang.Go`), then:
+
+```bash
+cd room-server
+cp .env.example .env     # same ROOM_TOKEN_SECRET as apps/web/.env.local
+go run .                 # http://localhost:8080/health
+go test -race ./...
+```
+
 ## Tests
 
 ```bash
@@ -56,6 +126,7 @@ npm run typecheck
 
 ## Status
 
-Step 1 (foundation) in progress. Done: logins, quotas, resumable uploads to R2,
-ffprobe check, transcoding through PulseQueue. Next: player, video page, delete,
-daily demo reset.
+- Step 1 (foundation): done. Browser tests (Playwright) are scheduled for Step 5.
+- Step 2 (rooms): done. Go room server, synced play/pause/seek, late join, reconnect,
+  host handover.
+- Next, Step 3: sync quality (clock offset, drift correction, sync error p50/p95).

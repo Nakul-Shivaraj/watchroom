@@ -5,7 +5,7 @@
 import type { Pool } from "pg";
 import type { User } from "./auth.ts";
 import { checkUpload, getUsage } from "./quota.ts";
-import { planParts, newVideoId, sourceKeyFor, type NewUpload } from "./uploads.ts";
+import { planParts, newVideoId, sourceKeyFor, mediaPrefixFor, type NewUpload } from "./uploads.ts";
 import * as r2 from "./r2.ts";
 import { probe } from "./probe.ts";
 import { getJob, idempotencyKeyFor, submitTranscode, videoStatusFor } from "./pulsequeue.ts";
@@ -117,7 +117,7 @@ export async function finishUpload(db: Pool, video: any)
 
 // Send the job to PulseQueue. If PulseQueue is down, the video waits as "uploaded"
 // and the next status check tries again (the idempotency key makes retries safe).
-async function queueTranscode(db: Pool, videoId: string, sourceKey: string): Promise<StatusReply> {
+export async function queueTranscode(db: Pool, videoId: string, sourceKey: string): Promise<StatusReply> {
   try {
     const job = await submitTranscode(videoId, sourceKey);
     const status = videoStatusFor(job.status);
@@ -206,4 +206,61 @@ export async function listMyVideos(db: Pool, userId: string) {
     [userId]
   );
   return rows as { id: string; title: string; status: VideoStatus; error: string | null; size_bytes: string; duration_sec: string | null; created_at: Date }[];
+}
+
+// ---- watching, deleting ----
+
+export type PublicVideo = {
+  id: string; title: string; license_note: string; status: VideoStatus; error: string | null;
+  owner_id: string; is_seeded: boolean; duration_sec: string | null; width: number | null; height: number | null;
+  created_at: Date;
+};
+
+export async function getVideo(db: Pool, id: string): Promise<PublicVideo | null> {
+  const { rows } = await db.query(
+    `SELECT id, title, license_note, status, error, owner_id, is_seeded, duration_sec, width, height, created_at
+     FROM videos WHERE id = $1`,
+    [id]
+  );
+  return rows[0] ?? null;
+}
+
+export async function getRenditions(db: Pool, id: string) {
+  const { rows } = await db.query(
+    `SELECT name, height, bandwidth FROM renditions WHERE video_id = $1 ORDER BY height`, [id]
+  );
+  return rows as { name: string; height: number; bandwidth: number }[];
+}
+
+// The demo videos everyone can see on the home page
+export async function listSeededVideos(db: Pool) {
+  const { rows } = await db.query(
+    `SELECT id, title, license_note, duration_sec FROM videos
+     WHERE is_seeded AND status = 'ready' ORDER BY created_at`
+  );
+  return rows as { id: string; title: string; license_note: string; duration_sec: string | null }[];
+}
+
+export const canDelete = (user: User | null, video: { owner_id: string }) =>
+  !!user && (user.role === "admin" || user.id === video.owner_id);
+
+// Delete a video's files from both buckets, then its row (renditions and job go with it).
+// Not while a transcode is running: the worker would write files after we deleted them.
+export async function deleteVideo(db: Pool, id: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const { rows } = await db.query(`SELECT id, status, source_key, upload_id FROM videos WHERE id = $1`, [id]);
+  const v = rows[0];
+  if (!v) return { ok: true };
+  if (v.status === "queued" || v.status === "transcoding" || v.status === "uploaded")
+    return { ok: false, reason: "This video is still being processed. Delete it once it's ready or failed." };
+
+  await removeVideoFiles(v);
+  await db.query(`DELETE FROM videos WHERE id = $1`, [id]);
+  return { ok: true };
+}
+
+export async function removeVideoFiles(v: { id: string; source_key: string | null; upload_id: string | null }) {
+  const sourceKey = v.source_key || sourceKeyFor(v.id);
+  if (v.upload_id) await r2.abortUpload(sourceKey, v.upload_id).catch(() => {});
+  await r2.deleteSource(sourceKey);
+  await r2.deleteMediaFolder(mediaPrefixFor(v.id));
 }

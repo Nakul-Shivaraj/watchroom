@@ -12,11 +12,14 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:migrate": "node --env-file-if-exists=.env.local --experimental-strip-types scripts/migrate.ts",
-    "db:seed": "node --env-file-if-exists=.env.local --experimental-strip-types scripts/seed.ts"
+    "db:seed": "node --env-file-if-exists=.env.local --experimental-strip-types scripts/seed.ts",
+    "seed:video": "node --env-file-if-exists=.env.local --experimental-strip-types scripts/seed-video.ts",
+    "demo:reset": "node --env-file-if-exists=.env.local --experimental-strip-types scripts/reset.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1186.0",
     "@aws-sdk/s3-request-presigner": "3.1186.0",
+    "hls.js": "1.7.5",
     "next": "16.5.1",
     "pg": "8.23.1",
     "react": "19.3.1",

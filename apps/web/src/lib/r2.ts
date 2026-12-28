@@ -3,8 +3,11 @@
 import {
   AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand,
   DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand,
-  ListObjectsV2Command, ListPartsCommand, S3Client, UploadPartCommand,
+  ListMultipartUploadsCommand, ListObjectsV2Command, ListPartsCommand, PutObjectCommand, S3Client,
+  UploadPartCommand,
 } from "@aws-sdk/client-s3";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 function env(name: string): string {
@@ -111,4 +114,40 @@ export async function deleteMediaFolder(prefix: string): Promise<number> {
     token = list.IsTruncated ? list.NextContinuationToken : undefined;
   } while (token);
   return deleted;
+}
+
+// Video ids that have a folder in the media bucket (videos/<id>/...)
+export async function listMediaVideoIds(): Promise<string[]> {
+  const ids: string[] = [];
+  let token: string | undefined;
+  do {
+    const res = await s3().send(new ListObjectsV2Command({
+      Bucket: mediaBucket(), Prefix: "videos/", Delimiter: "/", ContinuationToken: token,
+    }));
+    for (const p of res.CommonPrefixes || []) ids.push(p.Prefix!.slice("videos/".length, -1));
+    token = res.IsTruncated ? res.NextContinuationToken : undefined;
+  } while (token);
+  return ids;
+}
+
+// Every original in the uploads bucket, plus unfinished multipart uploads
+export async function listSources(): Promise<{ keys: string[]; unfinished: { key: string; uploadId: string }[] }> {
+  const keys: string[] = [];
+  let token: string | undefined;
+  do {
+    const res = await s3().send(new ListObjectsV2Command({ Bucket: uploadsBucket(), Prefix: "originals/", ContinuationToken: token }));
+    for (const o of res.Contents || []) keys.push(o.Key!);
+    token = res.IsTruncated ? res.NextContinuationToken : undefined;
+  } while (token);
+  const multi = await s3().send(new ListMultipartUploadsCommand({ Bucket: uploadsBucket(), Prefix: "originals/" }));
+  const unfinished = (multi.Uploads || []).map((u) => ({ key: u.Key!, uploadId: u.UploadId! }));
+  return { keys, unfinished };
+}
+
+// Upload a local file as an original in one go (used by the seed script, not by browsers)
+export async function putSourceFile(key: string, localPath: string, contentType: string) {
+  const { size } = await stat(localPath);
+  await s3().send(new PutObjectCommand({
+    Bucket: uploadsBucket(), Key: key, Body: createReadStream(localPath), ContentLength: size, ContentType: contentType,
+  }));
 }
