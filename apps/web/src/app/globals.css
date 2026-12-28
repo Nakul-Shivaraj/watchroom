@@ -1,0 +1,63 @@
+/* WatchRoom look: a dark screening room, warm marquee-bulb accent. */
+:root {
+  --room: #15172b;      /* page background, deep theater blue */
+  --seat: #1f2240;      /* raised surfaces */
+  --aisle: #34385e;     /* borders and quiet lines */
+  --screen: #eceaf6;    /* main text */
+  --dim: #a3a6c7;       /* secondary text */
+  --bulb: #f0b84a;      /* accent: buttons, focus, the meter */
+  --alarm: #f2857f;     /* errors */
+  --font: "Avenir Next", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--room);
+  color: var(--screen);
+  font: 400 1rem/1.55 var(--font);
+  min-height: 100vh;
+}
+a { color: inherit; }
+:focus-visible { outline: 2px solid var(--bulb); outline-offset: 3px; }
+
+.bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: 1rem clamp(1rem, 4vw, 2.5rem);
+  border-bottom: 1px solid var(--aisle);
+}
+/* The one bold thing: the wordmark sits on a row of marquee bulbs */
+.wordmark {
+  font-size: 1.35rem; font-weight: 700; letter-spacing: -0.01em; text-decoration: none;
+  padding-bottom: 0.3rem;
+  background: radial-gradient(circle, var(--bulb) 1.6px, transparent 2px) bottom left / 10px 5px repeat-x;
+}
+.who { display: flex; align-items: center; gap: 0.9rem; color: var(--dim); font-size: 0.95rem; }
+
+main { width: min(100% - 2rem, 56rem); margin: 0 auto; padding: 2.5rem 0 4rem; }
+h1 { font-size: clamp(1.6rem, 3vw, 2.1rem); line-height: 1.2; margin: 0 0 0.5rem; letter-spacing: -0.015em; }
+h2 { font-size: 1.15rem; margin: 2.5rem 0 0.75rem; }
+.lede { color: var(--dim); max-width: 38rem; margin: 0 0 1.5rem; }
+
+.button {
+  display: inline-block; border: 0; border-radius: 6px; cursor: pointer;
+  background: var(--bulb); color: #241a05; font: 600 0.95rem var(--font);
+  padding: 0.6rem 1.1rem; text-decoration: none;
+}
+.link-button { background: none; border: 0; padding: 0; color: var(--screen); font: inherit; cursor: pointer; text-decoration: underline; }
+
+.form { display: grid; gap: 1rem; max-width: 22rem; }
+.form label { display: grid; gap: 0.35rem; font-size: 0.95rem; }
+.form input {
+  font: inherit; color: var(--screen); background: var(--seat);
+  border: 1px solid var(--aisle); border-radius: 6px; padding: 0.6rem 0.75rem;
+}
+.error { color: var(--alarm); margin: 0; }
+.note { color: var(--dim); font-size: 0.9rem; }
+.note code { color: var(--screen); }
+
+.meter { max-width: 26rem; }
+.meter-track { height: 8px; background: var(--seat); border-radius: 4px; overflow: hidden; margin: 0.4rem 0; }
+.meter-fill { height: 100%; background: var(--bulb); }
+.empty { border: 1px dashed var(--aisle); border-radius: 8px; padding: 2rem; color: var(--dim); }
