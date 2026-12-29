@@ -17,16 +17,20 @@ import (
 )
 
 type Client struct {
-	claims    Claims
-	out       chan []byte
-	closeOnce sync.Once
-	done      chan struct{}
-	closeCode websocket.StatusCode
-	closeWhy  string
+	claims        Claims
+	reactionLimit limiter // at most 3 reactions a second (bursts of 6)
+	out           chan []byte
+	closeOnce     sync.Once
+	done          chan struct{}
+	closeCode     websocket.StatusCode
+	closeWhy      string
 }
 
 func newClient(claims Claims) *Client {
-	return &Client{claims: claims, out: make(chan []byte, 256), done: make(chan struct{})}
+	return &Client{
+		claims: claims, out: make(chan []byte, 256), done: make(chan struct{}),
+		reactionLimit: limiter{tokens: 6, last: time.Now(), rate: 3, burst: 6},
+	}
 }
 
 // send queues a message without ever blocking. If the browser is so slow that
@@ -47,14 +51,15 @@ func (c *Client) closeWith(code websocket.StatusCode, why string) {
 	})
 }
 
-// A simple rate limit: up to 20 messages a second (bursts up to 40)
+// A simple rate limit ("token bucket"): `rate` messages a second, bursts up to `burst`
 type limiter struct {
-	tokens float64
-	last   time.Time
+	tokens      float64
+	last        time.Time
+	rate, burst float64
 }
 
 func (l *limiter) allow(now time.Time) bool {
-	l.tokens = min(40, l.tokens+now.Sub(l.last).Seconds()*20)
+	l.tokens = min(l.burst, l.tokens+now.Sub(l.last).Seconds()*l.rate)
 	l.last = now
 	if l.tokens < 1 {
 		return false
@@ -82,7 +87,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return // Accept already sent the error response
 	}
-	conn.SetReadLimit(4096) // messages are tiny; refuse anything big
+	conn.SetReadLimit(16 * 1024) // voice setup messages (SDP) can be a few KB; refuse anything bigger
 
 	c := newClient(claims)
 	room, ok := s.hub.Join(c, claims)
@@ -96,7 +101,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	go c.writeLoop(ctx, conn)
 
-	lim := limiter{tokens: 40, last: time.Now()}
+	// Normal messages: 20 a second. Voice setup sends bursts of small messages when
+	// connecting to several people at once, so it gets its own, bigger allowance.
+	lim := limiter{tokens: 40, last: time.Now(), rate: 20, burst: 40}
+	signalLim := limiter{tokens: 200, last: time.Now(), rate: 100, burst: 200}
 	var lastWarned time.Time
 	for {
 		_, data, err := conn.Read(ctx)
@@ -104,15 +112,22 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		received := nowMs()
-		if now := time.Now(); !lim.allow(now) {
+		var in Incoming
+		parseErr := json.Unmarshal(data, &in)
+
+		// Voice setup ("signal") has its own, bigger allowance; everything else, bad JSON included, uses the normal one
+		limit := &lim
+		if parseErr == nil && in.Type == "signal" {
+			limit = &signalLim
+		}
+		if now := time.Now(); !limit.allow(now) {
 			if now.Sub(lastWarned) > time.Second { // warn at most once a second
 				c.sendError("Slow down: too many messages.")
 				lastWarned = now
 			}
 			continue
 		}
-		var in Incoming
-		if json.Unmarshal(data, &in) != nil {
+		if parseErr != nil {
 			c.sendError("Messages must be JSON.")
 			continue
 		}

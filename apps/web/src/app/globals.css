@@ -126,3 +126,30 @@ main.watch { width: min(100% - 2rem, 70rem); }
 .stats { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.75rem; margin: 0; font-size: 0.9rem; }
 .stats dt { color: var(--dim); }
 .stats dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+/* Voice and reactions */
+.stage { position: relative; }
+.reaction-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.reaction {
+  position: absolute; bottom: 18%; display: grid; justify-items: center; font-size: 2rem;
+  animation: float-up 2.5s ease-out forwards;
+}
+.reaction small { font-size: 0.7rem; color: var(--screen); text-shadow: 0 1px 2px #000; }
+@keyframes float-up {
+  from { transform: translateY(0); opacity: 1; }
+  to { transform: translateY(-9rem); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reaction { animation: fade-out 2.5s linear forwards; }
+  @keyframes fade-out { from { opacity: 1; } to { opacity: 0; } }
+}
+.reaction-bar { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: -0.25rem 0 1rem; }
+.reaction-bar button {
+  font-size: 1.25rem; line-height: 1; padding: 0.35rem 0.5rem; cursor: pointer;
+  background: var(--seat); border: 1px solid var(--aisle); border-radius: 6px;
+}
+.reaction-bar button:hover { border-color: var(--bulb); }
+.voice-controls { display: flex; gap: 1rem; align-items: center; }
+.voice-tag { margin-left: 0.5rem; color: var(--dim); font-size: 0.8rem; }
+.people li { border-radius: 4px; padding: 0.15rem 0.35rem; }
+.people li.speaking { box-shadow: inset 3px 0 0 var(--bulb); background: rgb(240 184 74 / 0.1); }

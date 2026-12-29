@@ -46,6 +46,8 @@ type Member struct {
 	UID        string
 	Name       string
 	Creator    bool
+	InVoice    bool // joined the voice chat
+	Muted      bool
 	JoinedAt   time.Time
 	client     *Client // nil while disconnected
 	leaveTimer *time.Timer
@@ -63,9 +65,11 @@ type Room struct {
 }
 
 type MemberInfo struct {
-	UID    string `json:"uid"`
-	Name   string `json:"name"`
-	IsHost bool   `json:"isHost"`
+	UID     string `json:"uid"`
+	Name    string `json:"name"`
+	IsHost  bool   `json:"isHost"`
+	InVoice bool   `json:"inVoice"`
+	Muted   bool   `json:"muted"`
 }
 
 // Must be called with r.mu held (the "Locked" suffix is a reminder)
@@ -73,7 +77,7 @@ func (r *Room) infoLocked() map[string]any {
 	list := []MemberInfo{}
 	for _, m := range r.members {
 		if m.client != nil {
-			list = append(list, MemberInfo{UID: m.UID, Name: m.Name, IsHost: m.UID == r.hostUID})
+			list = append(list, MemberInfo{UID: m.UID, Name: m.Name, IsHost: m.UID == r.hostUID, InVoice: m.InVoice, Muted: m.Muted})
 		}
 	}
 	sort.Slice(list, func(i, j int) bool { return r.members[list[i].UID].JoinedAt.Before(r.members[list[j].UID].JoinedAt) })
@@ -151,6 +155,7 @@ func (r *Room) Leave(c *Client) {
 		return
 	}
 	m.client = nil
+	m.InVoice, m.Muted = false, false // voice connections die with the socket; rejoining voice is explicit
 	r.broadcastLocked(r.infoLocked())
 	m.leaveTimer = time.AfterFunc(r.hub.grace, func() { r.remove(m.UID) })
 }
@@ -187,13 +192,21 @@ func (r *Room) canControlLocked(uid string) bool {
 
 // Incoming is a message from a browser. Only the fields its type needs are set.
 type Incoming struct {
-	Type     string   `json:"type"`
-	Position *float64 `json:"position"`
-	Mode     string   `json:"mode"`
-	UID      string   `json:"uid"`
-	ID       int64    `json:"id"`
-	T0       float64  `json:"t0"`
+	Type     string          `json:"type"`
+	Position *float64        `json:"position"`
+	Mode     string          `json:"mode"`
+	UID      string          `json:"uid"`
+	ID       int64           `json:"id"`
+	T0       float64         `json:"t0"`
+	To       string          `json:"to"`    // signal: who it's for
+	Data     json.RawMessage `json:"data"`  // signal: WebRTC offer/answer/ICE candidate, passed on untouched
+	Emoji    string          `json:"emoji"` // reaction
+	On       *bool           `json:"on"`    // voice: joined or left
+	Muted    *bool           `json:"muted"` // voice: muted or not
 }
+
+// The only reactions allowed (keeps the room free of arbitrary text)
+var reactions = map[string]bool{"👍": true, "😂": true, "😮": true, "😢": true, "❤️": true, "🔥": true}
 
 // Handle one message. Returns an error message to send back to just that person, or "".
 func (r *Room) Handle(c *Client, in Incoming, receivedMs int64) string {
@@ -246,6 +259,42 @@ func (r *Room) Handle(c *Client, in Incoming, receivedMs int64) string {
 		}
 		r.hostUID = in.UID
 		r.broadcastLocked(r.infoLocked())
+
+	case "voice":
+		// Someone joined/left voice or (un)muted; everyone needs to know who to connect to
+		m := r.members[uid]
+		if in.On != nil {
+			m.InVoice = *in.On
+			if !m.InVoice {
+				m.Muted = false
+			}
+		}
+		if in.Muted != nil {
+			m.Muted = *in.Muted
+		}
+		r.broadcastLocked(r.infoLocked())
+
+	case "signal":
+		// Voice connection setup (WebRTC offers, answers and network candidates) between two people.
+		// The server only passes it along; the audio itself goes directly between browsers.
+		target := r.members[in.To]
+		if target == nil || target.client == nil || in.To == uid {
+			return "That person isn't in the room."
+		}
+		if len(in.Data) == 0 {
+			return "Missing signal data."
+		}
+		data, _ := json.Marshal(map[string]any{"type": "signal", "from": uid, "data": in.Data})
+		target.client.send(data)
+
+	case "reaction":
+		if !reactions[in.Emoji] {
+			return "Unknown reaction."
+		}
+		if !c.reactionLimit.allow(time.Now()) {
+			return "" // too many reactions: quietly drop
+		}
+		r.broadcastLocked(map[string]any{"type": "reaction", "from": uid, "name": c.claims.Name, "emoji": in.Emoji})
 
 	default:
 		return "Unknown message."

@@ -3,7 +3,7 @@
 import { Clock, type PlayState } from "./room-sync.ts";
 
 export type ConnStatus = "connecting" | "waking" | "connected" | "reconnecting" | "full" | "replaced" | "failed";
-export type Member = { uid: string; name: string; isHost: boolean };
+export type Member = { uid: string; name: string; isHost: boolean; inVoice?: boolean; muted?: boolean };
 export type RoomInfo = { hostUid: string; controlMode: "host" | "all"; members: Member[] };
 
 export type RoomEvents = {
@@ -12,6 +12,8 @@ export type RoomEvents = {
   state: (state: PlayState, by: string, action: string) => void;
   room: (info: RoomInfo) => void;
   error: (message: string) => void;
+  signal: (from: string, data: any) => void;
+  reaction: (from: string, name: string, emoji: string) => void;
 };
 
 type Pass = { token: string; wsUrl: string; healthUrl: string; expiresAt: number };
@@ -119,6 +121,8 @@ export class RoomConnection {
         case "state": this.on.state(m.state, m.by, m.action); break;
         case "room": this.on.room(m); break;
         case "error": this.on.error(m.message); break;
+        case "signal": this.on.signal(m.from, m.data); break;
+        case "reaction": this.on.reaction(m.from, m.name, m.emoji); break;
       }
     };
 

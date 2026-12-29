@@ -69,3 +69,33 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: Tests (with the race detector)
         run: go test -race -count=1 ./...
+
+  # Voice chat for real: 3 WebRTC participants with real audio, through the real room server
+  voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ROOM_TOKEN_SECRET: ci-room-secret-0123456789abcdefghijklmnop
+      ROOM_SERVER_WS: ws://localhost:8091
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: room-server/go.mod
+          cache-dependency-path: room-server/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Start the room server
+        working-directory: room-server
+        run: |
+          go build -o room-server .
+          PORT=8091 ./room-server > room.log 2>&1 &
+          for i in $(seq 1 20); do curl -sf localhost:8091/health && break; sleep 0.5; done
+      - run: npm ci
+        working-directory: apps/web
+      - name: Voice test
+        working-directory: apps/web
+        run: npm run test:voice

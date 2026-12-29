@@ -181,6 +181,38 @@ What this shows, and a mistake worth recording:
 - Limits: a few minutes per version, and both windows shared one clock (uncertainty 0 to
   1 ms). Two separate devices will be worse.
 
+### Voice and reactions (Step 4)
+
+- **Voice only** (no video), for 2 to 5 people. Click **Join voice** in a room; the browser
+  asks for the microphone once. There's a mute button, and a highlight on whoever is speaking.
+- **Mesh:** each person in voice connects directly to every other person (WebRTC). With 5
+  people that's 4 audio streams up and 4 down per person, which is fine for voice; a bigger
+  room would need a media server (SFU) instead.
+- **Signalling through the room server:** the Go server only passes connection setup messages
+  (offers, answers, network candidates) between two people in the same room. Audio never goes
+  through it.
+- **Connecting at the same moment:** the "perfect negotiation" pattern. In each pair, one side
+  is polite (takes back its own offer and accepts the other's) and one is impolite, decided by
+  comparing ids, so both agree. Offers and answers are created explicitly rather than with
+  newer shortcuts, which keeps older browsers (and the Node test library) working.
+- **One step at a time:** browsers apply offers and answers asynchronously, so each person's
+  setup messages are handled strictly in order, and network candidates that arrive before
+  their offer are held until it's applied. (The first version handled them in parallel; it
+  passed the Node test but failed in Chrome. The test now has a "slow browser" mode that adds
+  Chrome-like delays and strictness, and it reproduces that bug against the old code.)
+- **Getting through networks:** free public STUN works on most home networks. When a direct
+  path is blocked, a TURN relay carries the audio: Metered's free Open Relay (20 GB a month;
+  voice is roughly 50 MB per person per hour). Its credentials URL holds the API key, so it
+  stays on the server, and browsers get short-lived credentials from `/api/rooms/:id/ice`.
+  Without it set, voice falls back to STUN only, and the room says so if someone can't connect.
+- **Reactions** (six fixed emojis) go through the room server, not WebRTC, so they work even
+  if someone's voice connection fails. The server allows only those six and limits each
+  person to 3 a second.
+- **Tested for real:** `npm run test:voice` runs three WebRTC participants (Node's wrtc
+  library, real audio tones) through the real Go server, in normal and "slow browser" mode:
+  all joining at the same moment, audio arriving, mute, leave, rejoin, a closed tab, and no
+  setup errors along the way. It runs in CI.
+
 ### Why there's no Redis (yet)
 
 With **one** room server, every person in a room is connected to the same process, so a
@@ -219,7 +251,10 @@ npm run typecheck
   host handover.
 - Step 3 (sync quality): done. Clock offset, speed-nudging drift correction, buffering
   policy, sync error measurement. Real-browser numbers: run `npm run metrics:sync`.
-- Next, Step 4: voice and reactions over WebRTC.
+- Step 4 (voice and reactions): done.
+- Next, Step 5: metrics dashboard, browser tests (Playwright), deploy. Planned browser test:
+  a single click on the room's seek bar moves everyone (regression test for a bug where the
+  click was read from React state before it updated, so a single click snapped back).
 
 ## Roadmap after Step 5 (bonus)
 

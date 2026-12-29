@@ -21,6 +21,9 @@ type Props = {
 export default function RoomPlayer(p: Props) {
   const hlsRef = useRef<HlsType | null>(null);
   const box = useRef<HTMLDivElement>(null);
+  const seekBar = useRef<HTMLInputElement>(null);
+  const onSeekRef = useRef(p.onSeek);
+  useEffect(() => { onSeekRef.current = p.onSeek; });
   const [levels, setLevels] = useState<number[]>([]);
   const [level, setLevel] = useState(-1);
   const [playingLevel, setPlayingLevel] = useState(-1);
@@ -66,10 +69,21 @@ export default function RoomPlayer(p: Props) {
     };
   }, [p.src, p.videoRef]);
 
-  function commitSeek() {
-    if (drag !== null) p.onSeek(drag);
-    setDrag(null);
-  }
+  // Tell the room once the click or drag is released (or an arrow key moves it). The browser's
+  // native "change" event fires exactly then. We read the position from the slider itself:
+  // React state can lag a moment behind, which made a single click snap back.
+  useEffect(() => {
+    const el = seekBar.current;
+    if (!el) return;
+    const commit = () => {
+      const seconds = Number(el.value);
+      setTime(seconds); // show the new spot right away, before the video finishes jumping
+      setDrag(null);
+      onSeekRef.current(seconds);
+    };
+    el.addEventListener("change", commit);
+    return () => el.removeEventListener("change", commit);
+  }, []);
 
   const hint = p.canControl ? undefined : "Only the host can control playback";
   const label = (i: number) => `${levels[i]}p`;
@@ -87,10 +101,9 @@ export default function RoomPlayer(p: Props) {
           {p.roomPlaying ? "Pause" : "Play"}
         </button>
         <input
-          type="range" aria-label="Seek" min={0} max={duration || 0} step={0.1}
+          ref={seekBar} type="range" aria-label="Seek" min={0} max={duration || 0} step={0.1}
           value={drag ?? time} disabled={!p.canControl || !duration} title={hint}
-          onChange={(e) => setDrag(Number(e.target.value))}
-          onPointerUp={commitSeek} onKeyUp={commitSeek} onBlur={() => drag !== null && commitSeek()}
+          onChange={(e) => setDrag(Number(e.target.value))} // while dragging: just move the bar
         />
         <span className="time">{formatDuration(drag ?? time)} / {formatDuration(duration)}</span>
         <button type="button" className="link-button" onClick={() => setMuted(!muted)}>

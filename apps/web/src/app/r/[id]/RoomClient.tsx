@@ -6,6 +6,10 @@ import {
 } from "@/lib/room-sync.ts";
 import { formatDuration } from "@/lib/format.ts";
 import RoomPlayer from "./RoomPlayer.tsx";
+import PeerAudio from "./PeerAudio.tsx";
+import { REACTIONS, VoiceMesh, watchSpeaking, type PeerState } from "@/lib/voice.ts";
+
+type Floating = { id: number; emoji: string; name: string; left: number };
 
 type Props = { roomId: string; src: string; poster: string; title: string; licenseNote: string; loggedInName: string | null };
 
@@ -45,6 +49,22 @@ export default function RoomClient(props: Props) {
   const [copied, setCopied] = useState(false);
 
   const [showStats, setShowStats] = useState(false);
+
+  // Voice
+  const voice = useRef<VoiceMesh | null>(null);
+  const [inVoice, setInVoice] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const [peers, setPeers] = useState<Map<string, PeerState>>(new Map());
+  const [speaking, setSpeaking] = useState<Set<string>>(new Set());
+  const [hasTurn, setHasTurn] = useState(true);
+  const stopLocalMeter = useRef<(() => void) | null>(null);
+  const meRef = useRef<Member | null>(null);
+  const infoRef = useRef<RoomInfo>({ hostUid: "", controlMode: "host", members: [] });
+
+  // Reactions floating over the video
+  const [floating, setFloating] = useState<Floating[]>([]);
+  const nextFloat = useRef(0);
   const [live, setLive] = useState({ driftMs: 0, rate: 1, rttMs: NaN, uncertaintyMs: NaN, p50: NaN, p95: NaN, leadMs: 0 });
 
   // Which correction method runs. Add ?sync=seek to the room link to use the old Step 2 method,
@@ -153,7 +173,11 @@ export default function RoomClient(props: Props) {
     if (!name) return;
     const c = new RoomConnection(props.roomId, name, guestId(), {
       status: (s, detail) => { setStatus(s); setStatusDetail(detail ?? null); },
-      welcome: (you, s) => { setMe(you); confirmed.current = s; follow(s); },
+      welcome: (you, s) => {
+        setMe(you); meRef.current = you; confirmed.current = s; follow(s);
+        // Reconnected while in voice: tell the room we're still here
+        if (voice.current?.active) c.send({ type: "voice", on: true, muted: mutedRef.current });
+      },
       state: (s, by, action) => {
         if (confirmed.current && s.version <= confirmed.current.version) return; // old news
         confirmed.current = s;
@@ -161,7 +185,16 @@ export default function RoomClient(props: Props) {
         const verb = action === "play" ? "pressed play" : action === "pause" ? "paused" : "jumped";
         setNotice(`${by} ${verb} at ${formatDuration(s.position)}`);
       },
-      room: (r) => setInfo(r),
+      room: (r) => {
+        setInfo(r); infoRef.current = r;
+        syncVoice(r);
+      },
+      signal: (from, data) => { void voice.current?.handleSignal(from, data); },
+      reaction: (_from, who, emoji) => {
+        const id = nextFloat.current++;
+        setFloating((f) => [...f.slice(-20), { id, emoji, name: who, left: 10 + Math.random() * 80 }]);
+        setTimeout(() => setFloating((f) => f.filter((x) => x.id !== id)), 2600);
+      },
       error: (message) => {
         setNotice(message);
         if (confirmed.current) follow(confirmed.current); // undo our optimistic guess
@@ -237,6 +270,73 @@ export default function RoomClient(props: Props) {
     };
   }, [apply]);
 
+  // ---- voice ----
+  const mutedRef = useRef(false);
+
+  const markSpeaking = useCallback((uid: string, on: boolean) => {
+    setSpeaking((prev) => {
+      if (prev.has(uid) === on) return prev;
+      const next = new Set(prev);
+      if (on) next.add(uid); else next.delete(uid);
+      return next;
+    });
+  }, []);
+
+  // Connect to everyone else who's in voice (and drop people who left)
+  function syncVoice(r: RoomInfo) {
+    const mine = meRef.current?.uid;
+    voice.current?.sync(r.members.filter((m) => m.inVoice && m.uid !== mine).map((m) => m.uid));
+  }
+
+  async function joinVoice() {
+    const c = conn.current, me0 = meRef.current, token = c?.token();
+    if (!c || !me0 || !token) return;
+    setVoiceNote("Connecting voice…");
+    try {
+      const res = await fetch(`/api/rooms/${props.roomId}/ice`, { headers: { Authorization: `Bearer ${token}` } });
+      const { iceServers, turn } = await res.json();
+      setHasTurn(Boolean(turn));
+      const mesh = new VoiceMesh(me0.uid, iceServers, (to, data) => c.send({ type: "signal", to, data }), setPeers);
+      await mesh.start(); // asks for the microphone
+      voice.current = mesh;
+      mesh.setMuted(mutedRef.current);
+      stopLocalMeter.current = watchSpeaking(mesh.localStream!, (on) => markSpeaking(me0.uid, on));
+      setInVoice(true);
+      setVoiceNote(null);
+      c.send({ type: "voice", on: true, muted: mutedRef.current });
+      syncVoice(infoRef.current);
+    } catch (err) {
+      const blocked = err instanceof DOMException && (err.name === "NotAllowedError" || err.name === "SecurityError");
+      setVoiceNote(blocked
+        ? "Microphone access is blocked. Allow it (the icon in the address bar) and try again."
+        : "Couldn't start voice. Is a microphone connected?");
+    }
+  }
+
+  function leaveVoice() {
+    voice.current?.stop();
+    voice.current = null;
+    stopLocalMeter.current?.();
+    stopLocalMeter.current = null;
+    setInVoice(false);
+    setPeers(new Map());
+    setSpeaking(new Set());
+    conn.current?.send({ type: "voice", on: false });
+  }
+
+  function toggleMute() {
+    const next = !mutedRef.current;
+    mutedRef.current = next;
+    setMuted(next);
+    voice.current?.setMuted(next);
+    conn.current?.send({ type: "voice", muted: next });
+  }
+
+  // Leave voice when leaving the page
+  useEffect(() => () => { voice.current?.stop(); stopLocalMeter.current?.(); }, []);
+
+  const peerFailed = [...peers.values()].some((p) => p.connection === "failed");
+
   const isHost = !!me && me.uid === info.hostUid;
   const canControl = isHost || info.controlMode === "all";
 
@@ -302,6 +402,7 @@ export default function RoomClient(props: Props) {
   return (
     <div className="room">
       <div className="room-main">
+        <div className="stage">
         <RoomPlayer
           videoRef={videoRef} src={props.src} poster={props.poster}
           roomPlaying={roomPlaying} canControl={canControl} needsTap={needsTap}
@@ -309,6 +410,19 @@ export default function RoomClient(props: Props) {
           onPlayPause={playPause}
           onSeek={(s) => request("seek", s)}
         />
+        <div className="reaction-layer" aria-hidden="true">
+          {floating.map((f) => (
+            <span key={f.id} className="reaction" style={{ left: `${f.left}%` }}>
+              {f.emoji}<small>{f.name}</small>
+            </span>
+          ))}
+        </div>
+        </div>
+        <div className="reaction-bar" role="group" aria-label="Send a reaction">
+          {REACTIONS.map((e) => (
+            <button key={e} type="button" onClick={() => conn.current?.send({ type: "reaction", emoji: e })}>{e}</button>
+          ))}
+        </div>
         {STATUS_TEXT[status] && <p className="note" aria-live="polite">{STATUS_TEXT[status]}</p>}
         {notice && <p className="note" aria-live="polite">{notice}</p>}
         <h1>{props.title}</h1>
@@ -319,8 +433,14 @@ export default function RoomClient(props: Props) {
         <h2>In the room</h2>
         <ul className="people">
           {info.members.map((m) => (
-            <li key={m.uid}>
-              <span>{m.name}{m.uid === me?.uid ? " (you)" : ""}</span>
+            <li key={m.uid} className={speaking.has(m.uid) && !m.muted ? "speaking" : undefined}>
+              <span>
+                {m.name}{m.uid === me?.uid ? " (you)" : ""}
+                {m.inVoice && <span className="voice-tag">{m.muted ? "muted" : "in voice"}</span>}
+                {m.inVoice && inVoice && m.uid !== me?.uid && peers.get(m.uid)?.connection !== "connected" && (
+                  <span className="voice-tag">{peers.get(m.uid)?.connection === "failed" ? "can't connect" : "connecting…"}</span>
+                )}
+              </span>
               {m.isHost ? (
                 <span className="badge">Host</span>
               ) : isHost ? (
@@ -331,6 +451,25 @@ export default function RoomClient(props: Props) {
             </li>
           ))}
         </ul>
+        <div className="voice-controls">
+          {!inVoice ? (
+            <button type="button" className="button" onClick={joinVoice} disabled={!me}>Join voice</button>
+          ) : (
+            <>
+              <button type="button" className="button" onClick={toggleMute}>{muted ? "Unmute" : "Mute"}</button>
+              <button type="button" className="link-button" onClick={leaveVoice}>Leave voice</button>
+            </>
+          )}
+        </div>
+        {voiceNote && <p className="note" role="status">{voiceNote}</p>}
+        {inVoice && peerFailed && (
+          <p className="note">
+            Voice couldn&apos;t reach someone. {hasTurn ? "Their network may be blocking it." : "Their network probably needs a relay (TURN), which isn't set up yet."}
+          </p>
+        )}
+        {[...peers.entries()].map(([uid, p]) => p.stream && (
+          <PeerAudio key={uid} stream={p.stream} onSpeaking={(on) => markSpeaking(uid, on)} />
+        ))}
         {isHost && (
           <label className="check">
             <input type="checkbox" checked={info.controlMode === "all"}
