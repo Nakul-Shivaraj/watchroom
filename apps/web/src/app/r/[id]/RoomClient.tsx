@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RoomConnection, type ConnStatus, type Member, type RoomInfo } from "@/lib/room-connection.ts";
 import {
-  SYNC_VERSION, correctionFor, expectedPosition, percentile, rateCorrection, type PlayState, type SyncMode, type SyncReport,
+  SYNC_VERSION, SeekLead, correctionFor, isBuffered, expectedPosition, percentile, rateCorrection, type PlayState, type SyncMode, type SyncReport,
 } from "@/lib/room-sync.ts";
 import { formatDuration } from "@/lib/format.ts";
 import RoomPlayer from "./RoomPlayer.tsx";
@@ -45,7 +45,7 @@ export default function RoomClient(props: Props) {
   const [copied, setCopied] = useState(false);
 
   const [showStats, setShowStats] = useState(false);
-  const [live, setLive] = useState({ driftMs: 0, rate: 1, rttMs: NaN, uncertaintyMs: NaN, p50: NaN, p95: NaN });
+  const [live, setLive] = useState({ driftMs: 0, rate: 1, rttMs: NaN, uncertaintyMs: NaN, p50: NaN, p95: NaN, leadMs: 0 });
 
   // Which correction method runs. Add ?sync=seek to the room link to use the old Step 2 method,
   // so the two can be compared with real numbers.
@@ -58,6 +58,7 @@ export default function RoomClient(props: Props) {
   const m = useRef({
     errors: [] as number[], steady: [] as boolean[], seeks: 0, followSeeks: 0, rateFixes: 0, stalls: 0, stallMs: 0,
     stallStart: 0, settleUntil: 0, roomChangedAt: -1e9, correcting: false, session: [] as number[],
+    lead: new SeekLead(), landing: false,
   });
 
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -74,10 +75,15 @@ export default function RoomClient(props: Props) {
     const expected = expectedPosition(st, c.clock.serverNow(), duration);
     const drift = v.currentTime - expected; // positive = we're ahead
     const now = performance.now();
+    const useLead = mode.current === "rate"; // the Step 2 baseline stays exactly as it was
 
-    // Jump to where we should be, and count why: following a room change, or catching up
+    // Jump to where we should be, and count why (following a room change, or catching up).
+    // If the spot isn't loaded yet, aim ahead by the learned lead, since loading takes a moment.
     const jump = (target: number) => {
-      v.currentTime = Math.min(target, duration);
+      const ranges = Array.from({ length: v.buffered.length }, (_, i) => ({ start: v.buffered.start(i), end: v.buffered.end(i) }));
+      const lead = useLead && !isBuffered(ranges, target) ? mm.lead.value : 0;
+      v.currentTime = Math.min(target + lead, duration);
+      mm.landing = lead > 0; // only learn from the jumps that used the lead
       mm.settleUntil = now + 2000;
       if (now - mm.roomChangedAt < 2000) mm.followSeeks++; else mm.seeks++;
     };
@@ -103,6 +109,9 @@ export default function RoomClient(props: Props) {
     // Buffering or mid-jump: nothing to correct until the video moves again.
     // (Our policy: everyone else keeps playing; we catch up afterwards.)
     if (v.seeking || v.readyState < 3) return;
+
+    // First moment after a jump where the video is moving: see how close we landed, and learn
+    if (mm.landing) { mm.lead.learn(drift); mm.landing = false; }
 
     if (mode.current === "seek") {
       const fix = correctionFor(v.currentTime, expected);
@@ -170,6 +179,7 @@ export default function RoomClient(props: Props) {
         mode: mode.current, errorsMs: mm.errors.splice(0), steady: mm.steady.splice(0),
         seeks: mm.seeks, followSeeks: mm.followSeeks, rateFixes: mm.rateFixes,
         stalls: mm.stalls, stallMs: Math.round(mm.stallMs), version: SYNC_VERSION,
+        ...(mode.current === "rate" ? { leadMs: Math.round(mm.lead.value * 1000) } : {}),
         rttMs: Number.isFinite(c.clock.rtt()) ? c.clock.rtt() : 0,
         uncertaintyMs: Number.isFinite(c.clock.uncertaintyMs()) ? c.clock.uncertaintyMs() : 0,
       };
@@ -193,7 +203,7 @@ export default function RoomClient(props: Props) {
       setLive({
         driftMs: Math.round((v.currentTime - exp) * 1000), rate: v.playbackRate,
         rttMs: c.clock.rtt(), uncertaintyMs: c.clock.uncertaintyMs(),
-        p50: percentile(sess, 50), p95: percentile(sess, 95)
+        p50: percentile(sess, 50), p95: percentile(sess, 95), leadMs: Math.round(m.current.lead.value * 1000),
       });
     }, 500);
 
@@ -340,6 +350,7 @@ export default function RoomClient(props: Props) {
             <dt>This session</dt><dd>p50 {fmtMs(live.p50)}, p95 {fmtMs(live.p95)}</dd>
             <dt>Ping</dt><dd>{fmtMs(live.rttMs)} round trip</dd>
             <dt>Clock accuracy</dt><dd>within {fmtMs(live.uncertaintyMs)}</dd>
+            <dt>Jump lead</dt><dd>{live.leadMs} ms (learned)</dd>
             <dt>Method</dt><dd>{mode.current === "rate" ? "speed nudging" : "jump only"}</dd>
           </dl>
         )}

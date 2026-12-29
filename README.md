@@ -111,6 +111,11 @@ that round trip, which is shown as "clock accuracy" in the room's sync stats.
 | 40 ms to 1 s | play up to 10% faster or slower (0.5x the drift per second), until within 15 ms |
 | over 1 s | jump to the expected position |
 
+Jumps to a spot that isn't downloaded yet aim slightly ahead: the video has to download
+that part first, so it lands behind. Each viewer learns how long those jumps take (the
+"jump lead", shown in sync stats) and aims that far ahead. Jumps within what's already
+downloaded are near-instant and get no lead.
+
 Each report records the sync code version, and `npm run metrics:sync` shows each version
 separately, so changes are compared without mixing sessions.
 
@@ -141,28 +146,40 @@ with a device clock 0.3% fast and up to 15 ms clock error, the old method reache
 p50 284 ms / p95 514 ms and the new one p50 22 ms / p95 40 ms. These are **simulated**;
 real numbers from browsers come from `npm run metrics:sync`.
 
-**Real measurements** (Dec 2026, two windows on one laptop, `npm run metrics:sync`):
+**Test routine** (two windows, about 4 minutes, on a video at least 4 minutes long). Every
+version should be measured with this same routine, or the numbers aren't comparable:
+1. Play 60 s without touching anything.
+2. Seek forward to a part not watched yet (not downloaded); play 30 s.
+3. Seek back to a part already watched (downloaded); play 30 s.
+4. Pause 5 s, then play 60 s.
+5. Close both windows (sends the last report), then run `npm run metrics:sync`.
 
-| Version | Samples | p50 | p95 | p95 steady |
-| --- | --- | --- | --- | --- |
-| Jump only (Step 2 baseline) | 259 | 110 ms | 255 ms | 254 ms |
-| v1: speed nudging | 709 | 14 ms | 133 ms | 43 ms |
-| v2: + jump lead on every jump | 234 | 41 ms | 496 ms | 317 ms |
-| v3: + jump lead only for unloaded spots | 1013 | 14 ms | 211 ms | 48 ms |
+**Real measurements** (Dec 2026, two windows on one laptop):
 
-What this shows:
-- **Speed nudging works.** Steady p95 dropped from 254 ms to 43 ms, under the 100 ms target.
-- **The jump-lead experiment didn't.** The idea: jumps land slightly behind because loading
-  takes time, so aim ahead by a learned amount. v2 overshot on fast jumps (to spots already
-  loaded) and was much worse. v3 limited the lead to unloaded spots and was no better than
-  v1 (43 vs 48 ms steady p95 is within noise). It was **removed**; v4 is v1's behavior with
-  jumps counted by kind (catching up vs following the room).
-- **"All samples" p95 misses the target** (133 to 211 ms). It includes the 2 s after every
-  play, pause and seek, so it mostly reflects how often people seek, and it isn't comparable
-  between sessions with different numbers of seeks. A fairer measure of that part, "time to
-  get back within 50 ms after a jump", is planned for Step 5.
-- Limits: small samples (a few minutes per version), and both windows shared one clock
-  (clock uncertainty 0 to 1 ms). Two separate devices will be worse.
+| Version | Routine | Samples | p50 | p95 | p95 steady |
+| --- | --- | --- | --- | --- | --- |
+| Jump only (Step 2) | informal | 259 | 110 ms | 255 ms | 254 ms |
+| v1: speed nudging | informal | 709 | 14 ms | 133 ms | 43 ms |
+| v2: + jump lead on every jump | informal | 234 | 41 ms | 496 ms | 317 ms |
+| v3: + jump lead only for unloaded spots | routine | 1013 | 14 ms | 211 ms | **48 ms** |
+| v4: v3 without the lead | routine | 1215 | 15 ms | 467 ms | **281 ms** |
+
+What this shows, and a mistake worth recording:
+- **The fair comparison is v3 vs v4** (same routine, same code except the lead):
+  steady p95 48 ms with the lead vs 281 ms without. Jumps to undownloaded spots land
+  hundreds of ms behind, just under the 1 s "jump again" limit, so without the lead the
+  speed nudging takes several seconds to close the gap. **v3 is the current version.**
+- **v2's idea was right but too broad:** a lead on every jump overshot on near-instant jumps.
+- **The mistake:** after v3, I compared it to v1, saw no gain, and removed the lead (v4).
+  But v1 was measured informally, mostly without seeking to undownloaded spots, so the two
+  weren't comparable. v4's numbers exposed that, and v3 was restored. Lesson: only compare
+  versions measured with the same routine.
+- **"All samples" p95 misses the 100 ms target** because it includes the 2 s after every
+  play, pause and seek. "Time to get back within 50 ms after a jump" is planned for Step 5
+  as a fairer measure of that part.
+- **To do:** re-measure the jump-only baseline (`?sync=seek`) with the routine.
+- Limits: a few minutes per version, and both windows shared one clock (uncertainty 0 to
+  1 ms). Two separate devices will be worse.
 
 ### Why there's no Redis (yet)
 

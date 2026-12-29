@@ -87,10 +87,30 @@ export function rateCorrection(driftSec: number, expectedSec: number, wasCorrect
 
 // Bump this whenever the sync logic changes, so measurements can be compared version by version.
 //   v1: speed nudging (Step 3)
-//   v2: + a learned "jump lead" for every jump        (measured worse: removed)
-//   v3: + jump lead only for spots not loaded yet     (no better than v1: removed)
-//   v4: back to v1's behavior, with jumps counted by kind
-export const SYNC_VERSION = "v4";
+//   v2: + a learned jump lead for every jump            (overshot on fast jumps: worse)
+//   v3: + jump lead only for spots not loaded yet       <- current (restored after v4)
+//   v4: v3 without the lead                              (much worse when seeking to unloaded spots)
+// Only compare versions measured with the same test routine (see README).
+export const SYNC_VERSION = "v3";
+
+// Is `sec` inside what the video has already downloaded?
+export function isBuffered(ranges: { start: number; end: number }[], sec: number): boolean {
+  return ranges.some((r) => sec >= r.start && sec <= r.end - 0.25);
+}
+
+// A jump to a spot that isn't loaded yet takes a moment (it has to download first), so it
+// lands behind. SeekLead learns how long those jumps take on this device and aims that far
+// ahead. Jumps within what's already loaded are near-instant and get no lead.
+export class SeekLead {
+  value: number;
+  constructor(initialSec = 0.1, private maxSec = 1.0) { this.value = initialSec; }
+  // Called once the video is moving again after a jump. driftSec < 0 means we landed behind.
+  learn(driftSec: number) {
+    if (Math.abs(driftSec) > 1.0) return; // something else happened (e.g. the room changed again)
+    const ideal = this.value - driftSec;  // the lead that would have landed exactly
+    this.value = Math.min(this.maxSec, Math.max(0, 0.6 * this.value + 0.4 * ideal));
+  }
+}
 
 // ---- measuring ----
 
@@ -108,7 +128,7 @@ export type SyncReport = {
   steady: boolean[];    // false for samples within 2 s of a play/pause/seek or our own jump
   seeks: number;        // times we jumped to catch up after drifting (buffering, a slow tab...)
   followSeeks?: number; // times we jumped because the room changed (the host seeked, someone pressed play)
-  leadMs?: number;      // only sent by v2/v3 (the jump-lead experiment)
+  leadMs?: number;      // the learned jump lead when this report was sent (speed nudging only)
   version?: string;     // SYNC_VERSION
   rateFixes: number;    // times we started a speed correction
   stalls: number;       // times the video stopped to buffer

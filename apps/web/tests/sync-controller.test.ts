@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SYNC, correctionFor, percentile, rateCorrection } from "@/lib/room-sync.ts";
+import { SYNC, SeekLead, correctionFor, isBuffered, percentile, rateCorrection } from "@/lib/room-sync.ts";
 
 describe("speed correction rules", () => {
   it("leaves small drift alone", () => {
@@ -64,6 +64,24 @@ function simulate(mode: "rate" | "seek", opts: { stallAt?: number } = {}) {
   const steady = errors.slice(40); // skip the first 10 s
   return { p50: percentile(steady, 50), p95: percentile(steady, 95), seeks, rateFixes };
 }
+
+describe("jump lead", () => {
+  it("knows which spots are already downloaded", () => {
+    const ranges = [{ start: 0, end: 30 }, { start: 60, end: 70 }];
+    expect(isBuffered(ranges, 12)).toBe(true);    // loaded: near-instant jump, no lead
+    expect(isBuffered(ranges, 45)).toBe(false);   // not loaded: use the lead
+    expect(isBuffered(ranges, 29.9)).toBe(false); // right at the edge counts as not loaded
+    expect(isBuffered([], 5)).toBe(false);
+  });
+
+  it("learns how long unloaded jumps take, and ignores wild landings", () => {
+    const lead = new SeekLead(0);
+    for (let i = 0; i < 12; i++) lead.learn(lead.value - 0.6); // each landing: 600 ms load time minus our lead
+    expect(lead.value).toBeCloseTo(0.6, 2);
+    lead.learn(-3);
+    expect(lead.value).toBeCloseTo(0.6, 2);
+  });
+});
 
 describe("simulated viewer (180 s, clock error up to 15 ms, video 0.3% fast)", () => {
   it("rate method keeps p95 under 50 ms without jumping", () => {

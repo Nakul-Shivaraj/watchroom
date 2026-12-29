@@ -7,7 +7,7 @@ const db = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 try {
   const rows = await syncSummary(db, days);
   if (rows.length === 0) console.log("No sync reports yet. Watch something in a room for a minute first.");
-  console.log("Sync code versions: v1 = speed nudging; v2, v3 = jump-lead experiments (removed); v4 = v1 + jumps counted by kind");
+  console.log("Sync code versions: v1 = speed nudging; v2 = + lead on every jump; v3 = lead only for unloaded spots (current); v4 = v3 without the lead.\nOnly compare versions measured with the same test routine.");
   const ms = (v: number) => (Number.isFinite(v) ? `${Math.round(v)} ms` : "n/a");
   for (const r of rows) {
     const label = r.mode === "seek" ? "Jump only (Step 2)" : `Speed nudging, sync code ${r.version}`;
