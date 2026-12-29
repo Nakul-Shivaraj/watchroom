@@ -18,6 +18,12 @@ describe("checking reports from browsers", () => {
     expect(parseSyncReport({ ...good, mode: "magic" })).toBeNull();
     expect(parseSyncReport({ ...good, rttMs: Infinity })).toBeNull();
     expect(parseSyncReport(null)).toBeNull();
+    expect(parseSyncReport({ ...good, followSeeks: -1 })).toBeNull();
+    expect(parseSyncReport({ ...good, followSeeks: 2, leadMs: 140 })?.followSeeks).toBe(2);
+    expect(parseSyncReport(good)?.followSeeks).toBe(0); // older browsers that don't send it
+    expect(parseSyncReport(good)?.version).toBe("v1");
+    expect(parseSyncReport({ ...good, version: "v3" })?.version).toBe("v3");
+    expect(parseSyncReport({ ...good, version: "drop table" })).toBeNull();
   });
 });
 
@@ -36,7 +42,7 @@ describe.skipIf(!url)("sync summary (database)", () => {
     await saveSyncReport(db, room, "viewerB", { ...parseSyncReport(good)!, mode: "seek", errorsMs: [500, 600], steady: [true, true] });
 
     const all = await syncSummary(db, 1);
-    const rate = all.find((r) => r.mode === "rate")!;
+    const rate = all.find((r) => r.mode === "rate" && r.version === "v1")!;
     // Other tests' data could exist in a shared database; check ours is reflected sensibly
     expect(rate.samples).toBeGreaterThanOrEqual(100);
     if (rate.samples === 100) {
@@ -45,6 +51,10 @@ describe.skipIf(!url)("sync summary (database)", () => {
       expect(rate.steadyP95).toBeCloseTo(47.55); // only the 1..50 ms samples were steady
     }
     expect(all.find((r) => r.mode === "seek")!.p50).toBeGreaterThanOrEqual(500);
+    expect(rate.followSeeks).toBeGreaterThanOrEqual(0);
+    await saveSyncReport(db, room, "viewerC", { ...parseSyncReport(good)!, version: "v3", errorsMs: [7], steady: [true] });
+    const v3 = (await syncSummary(db, 1)).find((r) => r.mode === "rate" && r.version === "v3")!;
+    expect(v3.samples).toBeGreaterThanOrEqual(1); // versions are summarised separately
     expect(await reportedRecently(db, room, "viewerA")).toBe(true);
     expect(await reportedRecently(db, room, "nobody")).toBe(false);
   });

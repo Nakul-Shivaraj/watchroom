@@ -85,6 +85,13 @@ export function rateCorrection(driftSec: number, expectedSec: number, wasCorrect
   return { rate: 1 + change, correcting: true };
 }
 
+// Bump this whenever the sync logic changes, so measurements can be compared version by version.
+//   v1: speed nudging (Step 3)
+//   v2: + a learned "jump lead" for every jump        (measured worse: removed)
+//   v3: + jump lead only for spots not loaded yet     (no better than v1: removed)
+//   v4: back to v1's behavior, with jumps counted by kind
+export const SYNC_VERSION = "v4";
+
 // ---- measuring ----
 
 export function percentile(values: number[], p: number): number {
@@ -99,7 +106,10 @@ export type SyncReport = {
   mode: SyncMode;
   errorsMs: number[];   // |our position - expected| while playing, every 250 ms
   steady: boolean[];    // false for samples within 2 s of a play/pause/seek or our own jump
-  seeks: number;        // times we jumped to catch up
+  seeks: number;        // times we jumped to catch up after drifting (buffering, a slow tab...)
+  followSeeks?: number; // times we jumped because the room changed (the host seeked, someone pressed play)
+  leadMs?: number;      // only sent by v2/v3 (the jump-lead experiment)
+  version?: string;     // SYNC_VERSION
   rateFixes: number;    // times we started a speed correction
   stalls: number;       // times the video stopped to buffer
   stallMs: number;      // total time spent buffering

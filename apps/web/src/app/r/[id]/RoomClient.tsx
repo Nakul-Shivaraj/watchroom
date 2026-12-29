@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RoomConnection, type ConnStatus, type Member, type RoomInfo } from "@/lib/room-connection.ts";
 import {
-  correctionFor, expectedPosition, percentile, rateCorrection, type PlayState, type SyncMode, type SyncReport,
+  SYNC_VERSION, correctionFor, expectedPosition, percentile, rateCorrection, type PlayState, type SyncMode, type SyncReport,
 } from "@/lib/room-sync.ts";
 import { formatDuration } from "@/lib/format.ts";
 import RoomPlayer from "./RoomPlayer.tsx";
@@ -56,8 +56,8 @@ export default function RoomClient(props: Props) {
 
   // Measurements since the last report, plus this session's totals for the stats panel
   const m = useRef({
-    errors: [] as number[], steady: [] as boolean[], seeks: 0, rateFixes: 0, stalls: 0, stallMs: 0,
-    stallStart: 0, settleUntil: 0, correcting: false, session: [] as number[],
+    errors: [] as number[], steady: [] as boolean[], seeks: 0, followSeeks: 0, rateFixes: 0, stalls: 0, stallMs: 0,
+    stallStart: 0, settleUntil: 0, roomChangedAt: -1e9, correcting: false, session: [] as number[],
   });
 
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -75,6 +75,13 @@ export default function RoomClient(props: Props) {
     const drift = v.currentTime - expected; // positive = we're ahead
     const now = performance.now();
 
+    // Jump to where we should be, and count why: following a room change, or catching up
+    const jump = (target: number) => {
+      v.currentTime = Math.min(target, duration);
+      mm.settleUntil = now + 2000;
+      if (now - mm.roomChangedAt < 2000) mm.followSeeks++; else mm.seeks++;
+    };
+
     // Paused (or the video is over): stop, and sit on the right frame
     if (!st.playing || expected >= duration - 0.1) {
       if (v.playbackRate !== 1) v.playbackRate = 1;
@@ -87,7 +94,7 @@ export default function RoomClient(props: Props) {
     // Should be playing but isn't yet: jump to the right spot and start
     if (v.paused) {
       if (waitingForTap.current) return;
-      if (Math.abs(drift) > 0.1) v.currentTime = expected;
+      if (Math.abs(drift) > 0.1) jump(expected);
       mm.settleUntil = now + 2000;
       v.play().catch((err) => { if (err.name === "NotAllowedError") setNeedsTap(true); });
       return;
@@ -99,13 +106,13 @@ export default function RoomClient(props: Props) {
 
     if (mode.current === "seek") {
       const fix = correctionFor(v.currentTime, expected);
-      if (fix) { v.currentTime = fix.seekTo; mm.seeks++; mm.settleUntil = now + 2000; }
+      if (fix) jump(fix.seekTo);
     } else {
       const fix = rateCorrection(drift, expected, mm.correcting);
       if (fix.correcting && !mm.correcting) mm.rateFixes++;
       mm.correcting = fix.correcting;
       if (Math.abs(v.playbackRate - fix.rate) > 0.001) v.playbackRate = fix.rate;
-      if (fix.seekTo !== undefined) { v.currentTime = fix.seekTo; mm.seeks++; mm.settleUntil = now + 2000; }
+      if (fix.seekTo !== undefined) jump(fix.seekTo);
     }
 
     if (sample) {
@@ -120,6 +127,7 @@ export default function RoomClient(props: Props) {
   const follow = useCallback((s: PlayState) => {
     state.current = s;
     m.current.settleUntil = performance.now() + 2000; // the room just changed: give it 2 s to settle
+    m.current.roomChangedAt = performance.now();
     setRoomPlaying(s.playing);
     apply();
   }, [apply]);
@@ -160,11 +168,12 @@ export default function RoomClient(props: Props) {
       if (!token || mm.errors.length === 0) return;
       const body: SyncReport = {
         mode: mode.current, errorsMs: mm.errors.splice(0), steady: mm.steady.splice(0),
-        seeks: mm.seeks, rateFixes: mm.rateFixes, stalls: mm.stalls, stallMs: Math.round(mm.stallMs),
+        seeks: mm.seeks, followSeeks: mm.followSeeks, rateFixes: mm.rateFixes,
+        stalls: mm.stalls, stallMs: Math.round(mm.stallMs), version: SYNC_VERSION,
         rttMs: Number.isFinite(c.clock.rtt()) ? c.clock.rtt() : 0,
         uncertaintyMs: Number.isFinite(c.clock.uncertaintyMs()) ? c.clock.uncertaintyMs() : 0,
       };
-      mm.seeks = mm.rateFixes = mm.stalls = mm.stallMs = 0;
+      mm.seeks = mm.followSeeks = mm.rateFixes = mm.stalls = mm.stallMs = 0;
       void fetch(`/api/rooms/${props.roomId}/sync-report`, {
         method: "POST", keepalive: leaving,
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
@@ -184,7 +193,7 @@ export default function RoomClient(props: Props) {
       setLive({
         driftMs: Math.round((v.currentTime - exp) * 1000), rate: v.playbackRate,
         rttMs: c.clock.rtt(), uncertaintyMs: c.clock.uncertaintyMs(),
-        p50: percentile(sess, 50), p95: percentile(sess, 95),
+        p50: percentile(sess, 50), p95: percentile(sess, 95)
       });
     }, 500);
 

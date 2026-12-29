@@ -31,6 +31,7 @@ describe("speed correction rules", () => {
 // - Jumping (seeking) takes 150 ms during which the video doesn't move
 // - Optional: one 3-second buffering stall
 function simulate(mode: "rate" | "seek", opts: { stallAt?: number } = {}) {
+  const stalls = opts.stallAt !== undefined ? [opts.stallAt] : [];
   let seed = 42;
   const rand = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
   const dt = 0.05;            // simulate in 50 ms steps
@@ -41,7 +42,7 @@ function simulate(mode: "rate" | "seek", opts: { stallAt?: number } = {}) {
   const errors: number[] = [];
   for (let step = 0; t < 180; step++) {
     t += dt;
-    const stalled = opts.stallAt !== undefined && t > opts.stallAt && t < opts.stallAt + 3;
+    const stalled = stalls.some((at) => t > at && t < at + 3);
     if (t >= frozenUntil && !stalled) local += dt * rate * deviceSpeed;
     if (step % Math.round(3 / dt) === 0) offsetErr = (rand() - 0.5) * 0.03; // new ping every 3 s
     if (step % Math.round(tick / dt) !== 0 || stalled || t < frozenUntil) continue;

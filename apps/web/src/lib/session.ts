@@ -22,7 +22,9 @@ export async function readSessionToken() {
 }
 
 export async function getCurrentUser(): Promise<User | null> {
-  return getUserByToken(getPool(), await readSessionToken());
+  const token = await readSessionToken();
+  if (!token) return null; // logged out: no need to ask the database
+  return getUserByToken(getPool(), token);
 }
 
 export async function requireUser(): Promise<User> {

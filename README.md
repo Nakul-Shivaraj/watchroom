@@ -111,6 +111,9 @@ that round trip, which is shown as "clock accuracy" in the room's sync stats.
 | 40 ms to 1 s | play up to 10% faster or slower (0.5x the drift per second), until within 15 ms |
 | over 1 s | jump to the expected position |
 
+Each report records the sync code version, and `npm run metrics:sync` shows each version
+separately, so changes are compared without mixing sessions.
+
 Pitch is preserved by the browser, so a 5% speed change is hard to notice. The gap between
 "start at 40 ms" and "stop at 15 ms" stops the speed from flip-flopping at the edge.
 
@@ -137,6 +140,29 @@ than 0.75 s off, otherwise do nothing). In a 180 s simulation (`tests/sync-contr
 with a device clock 0.3% fast and up to 15 ms clock error, the old method reached
 p50 284 ms / p95 514 ms and the new one p50 22 ms / p95 40 ms. These are **simulated**;
 real numbers from browsers come from `npm run metrics:sync`.
+
+**Real measurements** (Dec 2026, two windows on one laptop, `npm run metrics:sync`):
+
+| Version | Samples | p50 | p95 | p95 steady |
+| --- | --- | --- | --- | --- |
+| Jump only (Step 2 baseline) | 259 | 110 ms | 255 ms | 254 ms |
+| v1: speed nudging | 709 | 14 ms | 133 ms | 43 ms |
+| v2: + jump lead on every jump | 234 | 41 ms | 496 ms | 317 ms |
+| v3: + jump lead only for unloaded spots | 1013 | 14 ms | 211 ms | 48 ms |
+
+What this shows:
+- **Speed nudging works.** Steady p95 dropped from 254 ms to 43 ms, under the 100 ms target.
+- **The jump-lead experiment didn't.** The idea: jumps land slightly behind because loading
+  takes time, so aim ahead by a learned amount. v2 overshot on fast jumps (to spots already
+  loaded) and was much worse. v3 limited the lead to unloaded spots and was no better than
+  v1 (43 vs 48 ms steady p95 is within noise). It was **removed**; v4 is v1's behavior with
+  jumps counted by kind (catching up vs following the room).
+- **"All samples" p95 misses the target** (133 to 211 ms). It includes the 2 s after every
+  play, pause and seek, so it mostly reflects how often people seek, and it isn't comparable
+  between sessions with different numbers of seeks. A fairer measure of that part, "time to
+  get back within 50 ms after a jump", is planned for Step 5.
+- Limits: small samples (a few minutes per version), and both windows shared one clock
+  (clock uncertainty 0 to 1 ms). Two separate devices will be worse.
 
 ### Why there's no Redis (yet)
 
@@ -177,3 +203,13 @@ npm run typecheck
 - Step 3 (sync quality): done. Clock offset, speed-nudging drift correction, buffering
   policy, sync error measurement. Real-browser numbers: run `npm run metrics:sync`.
 - Next, Step 4: voice and reactions over WebRTC.
+
+## Roadmap after Step 5 (bonus)
+
+- **YouTube watch parties** through the official embedded player only (no downloading or
+  re-hosting). Own uploads stay the priority. YouTube only allows a fixed set of playback
+  speeds, so sync falls back to small jumps, and its sync numbers are tracked separately.
+  Videos whose owners disabled embedding won't play.
+- Other streaming sites (Netflix and similar) use DRM and can't be embedded; they would need
+  a browser extension where each person uses their own account. To be evaluated later.
+- Auto-captions and search inside videos.
