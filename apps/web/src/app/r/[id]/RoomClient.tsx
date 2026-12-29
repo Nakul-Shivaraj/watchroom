@@ -402,25 +402,24 @@ export default function RoomClient(props: Props) {
   return (
     <div className="room">
       <div className="room-main">
-        <div className="stage">
         <RoomPlayer
           videoRef={videoRef} src={props.src} poster={props.poster}
           roomPlaying={roomPlaying} canControl={canControl} needsTap={needsTap}
           onTap={() => { setNeedsTap(false); apply(); }}
           onPlayPause={playPause}
           onSeek={(s) => request("seek", s)}
-        />
-        <div className="reaction-layer" aria-hidden="true">
-          {floating.map((f) => (
-            <span key={f.id} className="reaction" style={{ left: `${f.left}%` }}>
-              {f.emoji}<small>{f.name}</small>
-            </span>
-          ))}
-        </div>
-        </div>
+        >
+          <div className="reaction-layer" aria-hidden="true">
+            {floating.map((f) => (
+              <span key={f.id} className="reaction" style={{ left: `${f.left}%` }}>
+                {f.emoji}<small>{f.name}</small>
+              </span>
+            ))}
+          </div>
+        </RoomPlayer>
         <div className="reaction-bar" role="group" aria-label="Send a reaction">
           {REACTIONS.map((e) => (
-            <button key={e} type="button" onClick={() => conn.current?.send({ type: "reaction", emoji: e })}>{e}</button>
+            <button key={e} type="button" aria-label={`React ${e}`} onClick={() => conn.current?.send({ type: "reaction", emoji: e })}>{e}</button>
           ))}
         </div>
         {STATUS_TEXT[status] && <p className="note" aria-live="polite">{STATUS_TEXT[status]}</p>}
